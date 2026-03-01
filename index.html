@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Shmixel</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="bg-shape bg-shape-a" aria-hidden="true"></div>
+    <div class="bg-shape bg-shape-b" aria-hidden="true"></div>
+
+    <main class="app-shell">
+      <header class="app-header">
+        <h1>Shmixel</h1>
+        <p>Pixel editor in a Codex-style workspace</p>
+      </header>
+
+      <section class="workspace">
+        <aside class="panel">
+          <div class="panel-block">
+            <h2>Tools</h2>
+            <div class="tool-grid">
+              <button class="tool-btn active" data-tool="pencil" type="button">Pencil</button>
+              <button class="tool-btn" data-tool="eraser" type="button">Eraser</button>
+              <button class="tool-btn" data-tool="fill" type="button">Bucket</button>
+              <button class="tool-btn" data-tool="eyedropper" type="button">Pick</button>
+            </div>
+            <p class="hint">Keys: P/E/B/I tools, G grid, [ ] zoom, Ctrl/Cmd+Z undo</p>
+          </div>
+
+          <div class="panel-block">
+            <h2>Color</h2>
+            <label class="color-row" for="colorPicker">
+              <input id="colorPicker" type="color" value="#aab4c2" />
+              <span id="colorValue">#aab4c2</span>
+            </label>
+            <div class="palette-row">
+              <div id="palette" class="palette"></div>
+              <button id="addSwatchBtn" type="button">Add</button>
+            </div>
+          </div>
+
+          <div class="panel-block">
+            <h2>Canvas</h2>
+            <div class="input-grid">
+              <label>
+                W
+                <input id="gridWidthInput" type="number" min="8" max="128" value="32" />
+              </label>
+              <label>
+                H
+                <input id="gridHeightInput" type="number" min="8" max="128" value="32" />
+              </label>
+            </div>
+            <button id="resizeBtn" type="button">Apply Grid Size</button>
+
+            <label for="zoomRange">Zoom</label>
+            <input id="zoomRange" type="range" min="8" max="32" value="16" />
+
+            <label class="check-row">
+              <input id="gridToggle" type="checkbox" checked />
+              Show grid lines
+            </label>
+          </div>
+
+          <div class="panel-block">
+            <h2>Export Area</h2>
+            <div class="input-grid export-grid">
+              <label>
+                X
+                <input id="exportXInput" type="number" min="0" value="0" />
+              </label>
+              <label>
+                Y
+                <input id="exportYInput" type="number" min="0" value="0" />
+              </label>
+              <label>
+                W
+                <input id="exportWidthInput" type="number" min="1" value="32" />
+              </label>
+              <label>
+                H
+                <input id="exportHeightInput" type="number" min="1" value="32" />
+              </label>
+            </div>
+            <div class="action-grid export-grid-actions">
+              <button id="applyExportAreaBtn" type="button">Set Area</button>
+              <button id="resetExportAreaBtn" type="button">Full Canvas</button>
+              <button id="cropToExportBtn" type="button">Crop To Area</button>
+            </div>
+            <label class="check-row">
+              <input id="showExportBoundsToggle" type="checkbox" checked />
+              Show export bounds
+            </label>
+          </div>
+
+          <div class="panel-block">
+            <h2>Actions</h2>
+            <div class="action-grid">
+              <button id="undoBtn" type="button">Undo</button>
+              <button id="redoBtn" type="button">Redo</button>
+              <button id="clearBtn" type="button">Clear</button>
+              <button id="exportBtn" type="button">Export PNG</button>
+              <button id="importBtn" type="button">Import PNG</button>
+            </div>
+            <input id="importInput" type="file" accept="image/png" hidden />
+          </div>
+        </aside>
+
+        <section class="stage" aria-label="Pixel editor">
+          <div class="canvas-frame">
+            <canvas id="displayCanvas"></canvas>
+          </div>
+          <p id="status">32 x 32 | Pencil</p>
+        </section>
+      </section>
+    </main>
+
+    <script src="app.js"></script>
+  </body>
+</html>
