@@ -58,6 +58,7 @@ const state = {
   tool: "pencil",
   color: "#a8a8a8",
   isDrawing: false,
+  strokeBeforeSnapshot: null,
   lastPoint: null,
   undoStack: [],
   redoStack: [],
@@ -229,6 +230,23 @@ function clearHistory() {
 
 function cloneImageData(imageData) {
   return new ImageData(new Uint8ClampedArray(imageData.data), imageData.width, imageData.height);
+}
+
+function imageDataEquals(a, b) {
+  if (a.width !== b.width || a.height !== b.height) {
+    return false;
+  }
+  const left = a.data;
+  const right = b.data;
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function pushHistorySnapshot(snapshot) {
@@ -705,9 +723,9 @@ function startStroke(event) {
   }
 
   state.isDrawing = true;
+  state.strokeBeforeSnapshot = pixelCtx.getImageData(0, 0, state.width, state.height);
   state.lastPoint = point;
   displayCanvas.setPointerCapture(event.pointerId);
-  pushHistory();
   applyToolAt(point);
   render();
 }
@@ -753,7 +771,15 @@ function endStroke(event) {
   if (!state.isDrawing) {
     return;
   }
+  const before = state.strokeBeforeSnapshot;
+  if (before) {
+    const after = pixelCtx.getImageData(0, 0, state.width, state.height);
+    if (!imageDataEquals(before, after)) {
+      pushHistorySnapshot(before);
+    }
+  }
   state.isDrawing = false;
+  state.strokeBeforeSnapshot = null;
   state.lastPoint = null;
   if (displayCanvas.hasPointerCapture(event.pointerId)) {
     displayCanvas.releasePointerCapture(event.pointerId);
@@ -836,6 +862,9 @@ function runRedo() {
 }
 
 function clearCanvas() {
+  if (!getDrawnBounds()) {
+    return;
+  }
   pushHistory();
   pixelCtx.clearRect(0, 0, state.width, state.height);
   render();
@@ -858,6 +887,10 @@ function isTypingInField(target) {
 function handleShortcuts(event) {
   const key = event.key.toLowerCase();
   const withModifier = event.ctrlKey || event.metaKey;
+
+  if (state.isDrawing || state.selectionInteraction) {
+    return;
+  }
 
   if (isTypingInField(event.target)) {
     return;
@@ -1012,7 +1045,8 @@ importInput.addEventListener("change", () => {
     pushHistory();
     pixelCtx.clearRect(0, 0, state.width, state.height);
     pixelCtx.imageSmoothingEnabled = false;
-    pixelCtx.drawImage(image, 0, 0, state.width, state.height);
+    // Keep imported art at native size; do not scale to current canvas.
+    pixelCtx.drawImage(image, 0, 0);
     state.selection = null;
     resetSelectionInteraction();
     render();
