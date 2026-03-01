@@ -19,6 +19,7 @@ const exportWidthInput = document.getElementById("exportWidthInput");
 const exportHeightInput = document.getElementById("exportHeightInput");
 const applyExportAreaBtn = document.getElementById("applyExportAreaBtn");
 const resetExportAreaBtn = document.getElementById("resetExportAreaBtn");
+const snapToDrawnBtn = document.getElementById("snapToDrawnBtn");
 const cropToExportBtn = document.getElementById("cropToExportBtn");
 const showExportBoundsToggle = document.getElementById("showExportBoundsToggle");
 
@@ -33,19 +34,19 @@ const statusLabel = document.getElementById("status");
 const toolButtons = Array.from(document.querySelectorAll(".tool-btn"));
 
 const paletteColors = [
-  "#0f1012",
-  "#17191d",
-  "#22252b",
-  "#2e3239",
-  "#3b4049",
-  "#4c525d",
-  "#606875",
-  "#767f8e",
-  "#8f99aa",
-  "#aab4c2",
-  "#c7ced8",
-  "#e2e7ee",
-  "#f4f6f9",
+  "#0f0f0f",
+  "#171717",
+  "#222222",
+  "#2e2e2e",
+  "#3b3b3b",
+  "#4c4c4c",
+  "#606060",
+  "#767676",
+  "#8f8f8f",
+  "#a8a8a8",
+  "#c2c2c2",
+  "#dedede",
+  "#f2f2f2",
   "#ffffff",
 ];
 
@@ -55,7 +56,7 @@ const state = {
   zoom: 16,
   showGrid: true,
   tool: "pencil",
-  color: "#aab4c2",
+  color: "#a8a8a8",
   isDrawing: false,
   lastPoint: null,
   undoStack: [],
@@ -68,6 +69,15 @@ const state = {
     width: 32,
     height: 32,
   },
+  selection: null,
+  selectionDraft: null,
+  selectionInteraction: null,
+  selectionStart: null,
+  selectionSource: null,
+  selectionTarget: null,
+  selectionAnchor: null,
+  selectionBeforeSnapshot: null,
+  selectionPreviewCanvas: null,
 };
 
 const pixelCanvas = document.createElement("canvas");
@@ -76,6 +86,14 @@ pixelCtx.imageSmoothingEnabled = false;
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
+}
+
+function toInt(value, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return fallback;
+  }
+  return Math.floor(number);
 }
 
 function normalizeHex(hex) {
@@ -129,7 +147,7 @@ function updateToolUI() {
 }
 
 function setTool(toolName) {
-  const allowed = ["pencil", "eraser", "fill", "eyedropper"];
+  const allowed = ["select", "pencil", "eraser", "fill", "eyedropper"];
   if (!allowed.includes(toolName)) {
     return;
   }
@@ -139,25 +157,10 @@ function setTool(toolName) {
 }
 
 function normalizeExportArea(area) {
-  let x = clamp(area.x, 0, state.width - 1);
-  let y = clamp(area.y, 0, state.height - 1);
-  let width = clamp(area.width, 1, state.width);
-  let height = clamp(area.height, 1, state.height);
-
-  if (x + width > state.width) {
-    width = state.width - x;
-  }
-  if (y + height > state.height) {
-    height = state.height - y;
-  }
-  if (width < 1) {
-    x = 0;
-    width = state.width;
-  }
-  if (height < 1) {
-    y = 0;
-    height = state.height;
-  }
+  const width = clamp(toInt(area.width, state.width), 1, state.width);
+  const height = clamp(toInt(area.height, state.height), 1, state.height);
+  const x = clamp(toInt(area.x, 0), 0, state.width - width);
+  const y = clamp(toInt(area.y, 0), 0, state.height - height);
 
   return { x, y, width, height };
 }
@@ -178,10 +181,10 @@ function syncExportInputLimits() {
 
 function applyExportAreaFromInputs() {
   const nextArea = normalizeExportArea({
-    x: parseInt(exportXInput.value, 10) || 0,
-    y: parseInt(exportYInput.value, 10) || 0,
-    width: parseInt(exportWidthInput.value, 10) || state.width,
-    height: parseInt(exportHeightInput.value, 10) || state.height,
+    x: toInt(exportXInput.value, 0),
+    y: toInt(exportYInput.value, 0),
+    width: toInt(exportWidthInput.value, state.width),
+    height: toInt(exportHeightInput.value, state.height),
   });
   state.exportArea = nextArea;
   syncExportInputs();
@@ -201,6 +204,7 @@ function setFullExportArea() {
 
 function updateStatus() {
   const toolNames = {
+    select: "Select",
     pencil: "Pencil",
     eraser: "Eraser",
     fill: "Bucket",
@@ -227,14 +231,18 @@ function cloneImageData(imageData) {
   return new ImageData(new Uint8ClampedArray(imageData.data), imageData.width, imageData.height);
 }
 
-function pushHistory() {
-  const snapshot = pixelCtx.getImageData(0, 0, state.width, state.height);
+function pushHistorySnapshot(snapshot) {
   state.undoStack.push(cloneImageData(snapshot));
   if (state.undoStack.length > state.maxHistory) {
     state.undoStack.shift();
   }
   state.redoStack = [];
   syncHistoryButtons();
+}
+
+function pushHistory() {
+  const snapshot = pixelCtx.getImageData(0, 0, state.width, state.height);
+  pushHistorySnapshot(snapshot);
 }
 
 function syncHistoryButtons() {
@@ -254,13 +262,215 @@ function getExportCanvas() {
   return out;
 }
 
+function pointInRect(point, rect) {
+  return (
+    point.x >= rect.x &&
+    point.y >= rect.y &&
+    point.x < rect.x + rect.width &&
+    point.y < rect.y + rect.height
+  );
+}
+
+function rectFromPoints(a, b) {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  const width = Math.abs(a.x - b.x) + 1;
+  const height = Math.abs(a.y - b.y) + 1;
+  return { x, y, width, height };
+}
+
+function resetSelectionInteraction() {
+  state.selectionDraft = null;
+  state.selectionInteraction = null;
+  state.selectionStart = null;
+  state.selectionSource = null;
+  state.selectionTarget = null;
+  state.selectionAnchor = null;
+  state.selectionBeforeSnapshot = null;
+  state.selectionPreviewCanvas = null;
+}
+
+function beginSelectionMarquee(point) {
+  state.selectionInteraction = "marquee";
+  state.selectionStart = point;
+  state.selectionDraft = { x: point.x, y: point.y, width: 1, height: 1 };
+}
+
+function beginSelectionMove(point) {
+  const selection = state.selection;
+  if (!selection) {
+    return;
+  }
+  const preview = document.createElement("canvas");
+  preview.width = selection.width;
+  preview.height = selection.height;
+  const previewCtx = preview.getContext("2d");
+  previewCtx.imageSmoothingEnabled = false;
+  const data = pixelCtx.getImageData(selection.x, selection.y, selection.width, selection.height);
+  previewCtx.putImageData(data, 0, 0);
+
+  state.selectionInteraction = "move";
+  state.selectionSource = { ...selection };
+  state.selectionTarget = { ...selection };
+  state.selectionAnchor = {
+    x: point.x - selection.x,
+    y: point.y - selection.y,
+  };
+  state.selectionBeforeSnapshot = pixelCtx.getImageData(0, 0, state.width, state.height);
+  state.selectionPreviewCanvas = preview;
+}
+
+function updateSelectionMarquee(point) {
+  if (!state.selectionStart) {
+    return;
+  }
+  state.selectionDraft = rectFromPoints(state.selectionStart, point);
+}
+
+function updateSelectionMove(point) {
+  if (!state.selectionTarget || !state.selectionAnchor) {
+    return;
+  }
+  const width = state.selectionTarget.width;
+  const height = state.selectionTarget.height;
+  const x = clamp(point.x - state.selectionAnchor.x, 0, state.width - width);
+  const y = clamp(point.y - state.selectionAnchor.y, 0, state.height - height);
+  state.selectionTarget = { ...state.selectionTarget, x, y };
+}
+
+function commitSelectionMove() {
+  if (!state.selectionSource || !state.selectionTarget || !state.selectionPreviewCanvas) {
+    resetSelectionInteraction();
+    return;
+  }
+  const source = state.selectionSource;
+  const target = state.selectionTarget;
+  const moved = source.x !== target.x || source.y !== target.y;
+
+  if (moved && state.selectionBeforeSnapshot) {
+    pushHistorySnapshot(state.selectionBeforeSnapshot);
+    pixelCtx.clearRect(source.x, source.y, source.width, source.height);
+    pixelCtx.drawImage(state.selectionPreviewCanvas, target.x, target.y);
+    state.selection = { ...target };
+  }
+
+  resetSelectionInteraction();
+}
+
+function finalizeSelectionMarquee() {
+  if (state.selectionDraft) {
+    state.selection = normalizeExportArea(state.selectionDraft);
+  }
+  resetSelectionInteraction();
+}
+
+function drawSelectionOverlay() {
+  const marquee = state.selectionInteraction === "marquee" ? state.selectionDraft : null;
+  const moving = state.selectionInteraction === "move";
+  const active =
+    marquee ||
+    (moving ? state.selectionTarget : state.selection) ||
+    null;
+
+  if (!active || (state.tool !== "select" && !state.selectionInteraction)) {
+    return;
+  }
+
+  const startX = active.x * state.zoom + 0.5;
+  const startY = active.y * state.zoom + 0.5;
+  const boxWidth = active.width * state.zoom;
+  const boxHeight = active.height * state.zoom;
+
+  if (moving && state.selectionSource) {
+    const sourceX = state.selectionSource.x * state.zoom + 0.5;
+    const sourceY = state.selectionSource.y * state.zoom + 0.5;
+    const sourceW = state.selectionSource.width * state.zoom;
+    const sourceH = state.selectionSource.height * state.zoom;
+    displayCtx.save();
+    displayCtx.fillStyle = "rgba(24, 24, 24, 0.45)";
+    displayCtx.fillRect(sourceX, sourceY, sourceW, sourceH);
+    displayCtx.restore();
+  }
+
+  if (moving && state.selectionPreviewCanvas) {
+    displayCtx.save();
+    displayCtx.globalAlpha = 0.88;
+    displayCtx.imageSmoothingEnabled = false;
+    displayCtx.drawImage(state.selectionPreviewCanvas, startX - 0.5, startY - 0.5, boxWidth, boxHeight);
+    displayCtx.restore();
+  }
+
+  displayCtx.save();
+  displayCtx.setLineDash([6, 4]);
+  displayCtx.strokeStyle = "rgba(230, 230, 230, 0.9)";
+  displayCtx.lineWidth = 1.25;
+  displayCtx.fillStyle = "rgba(200, 200, 200, 0.08)";
+  displayCtx.fillRect(startX, startY, boxWidth, boxHeight);
+  displayCtx.strokeRect(startX, startY, boxWidth, boxHeight);
+  displayCtx.restore();
+}
+
+function getDrawnBounds() {
+  const pixels = pixelCtx.getImageData(0, 0, state.width, state.height).data;
+  let minX = state.width;
+  let minY = state.height;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 0; y < state.height; y += 1) {
+    const rowOffset = y * state.width * 4;
+    for (let x = 0; x < state.width; x += 1) {
+      const alpha = pixels[rowOffset + x * 4 + 3];
+      if (alpha === 0) {
+        continue;
+      }
+      if (x < minX) {
+        minX = x;
+      }
+      if (y < minY) {
+        minY = y;
+      }
+      if (x > maxX) {
+        maxX = x;
+      }
+      if (y > maxY) {
+        maxY = y;
+      }
+    }
+  }
+
+  if (maxX < 0 || maxY < 0) {
+    return null;
+  }
+
+  return {
+    x: minX,
+    y: minY,
+    width: maxX - minX + 1,
+    height: maxY - minY + 1,
+  };
+}
+
+function snapExportAreaToDrawn() {
+  const bounds = getDrawnBounds();
+  if (!bounds) {
+    setFullExportArea();
+    render();
+    return;
+  }
+  state.exportArea = normalizeExportArea(bounds);
+  syncExportInputLimits();
+  syncExportInputs();
+  render();
+}
+
 function render() {
   displayCtx.clearRect(0, 0, displayCanvas.width, displayCanvas.height);
   displayCtx.imageSmoothingEnabled = false;
   displayCtx.drawImage(pixelCanvas, 0, 0, displayCanvas.width, displayCanvas.height);
 
   if (state.showGrid && state.zoom >= 8) {
-    displayCtx.strokeStyle = "rgba(178, 184, 194, 0.26)";
+    displayCtx.strokeStyle = "rgba(184, 184, 184, 0.26)";
     displayCtx.lineWidth = 1;
     displayCtx.beginPath();
 
@@ -287,14 +497,16 @@ function render() {
     const boxHeight = height * state.zoom;
 
     displayCtx.save();
-    displayCtx.strokeStyle = "rgba(220, 225, 232, 0.88)";
+    displayCtx.strokeStyle = "rgba(220, 220, 220, 0.88)";
     displayCtx.lineWidth = 1.5;
     displayCtx.setLineDash([6, 4]);
-    displayCtx.fillStyle = "rgba(220, 225, 232, 0.06)";
+    displayCtx.fillStyle = "rgba(220, 220, 220, 0.06)";
     displayCtx.fillRect(startX, startY, boxWidth, boxHeight);
     displayCtx.strokeRect(startX, startY, boxWidth, boxHeight);
     displayCtx.restore();
   }
+
+  drawSelectionOverlay();
 
   updateStatus();
 }
@@ -465,6 +677,17 @@ function startStroke(event) {
   event.preventDefault();
   const point = screenToCell(event);
 
+  if (state.tool === "select") {
+    displayCanvas.setPointerCapture(event.pointerId);
+    if (state.selection && pointInRect(point, state.selection)) {
+      beginSelectionMove(point);
+    } else {
+      beginSelectionMarquee(point);
+    }
+    render();
+    return;
+  }
+
   if (state.tool === "eyedropper") {
     applyToolAt(point);
     render();
@@ -472,11 +695,10 @@ function startStroke(event) {
   }
 
   if (state.tool === "fill") {
-    pushHistory();
+    const before = pixelCtx.getImageData(0, 0, state.width, state.height);
     const changed = applyToolAt(point);
-    if (!changed) {
-      state.undoStack.pop();
-      syncHistoryButtons();
+    if (changed) {
+      pushHistorySnapshot(before);
     }
     render();
     return;
@@ -491,6 +713,18 @@ function startStroke(event) {
 }
 
 function continueStroke(event) {
+  if (state.selectionInteraction) {
+    event.preventDefault();
+    const point = screenToCell(event);
+    if (state.selectionInteraction === "marquee") {
+      updateSelectionMarquee(point);
+    } else if (state.selectionInteraction === "move") {
+      updateSelectionMove(point);
+    }
+    render();
+    return;
+  }
+
   if (!state.isDrawing) {
     return;
   }
@@ -503,6 +737,19 @@ function continueStroke(event) {
 }
 
 function endStroke(event) {
+  if (state.selectionInteraction) {
+    if (state.selectionInteraction === "marquee") {
+      finalizeSelectionMarquee();
+    } else if (state.selectionInteraction === "move") {
+      commitSelectionMove();
+    }
+    if (displayCanvas.hasPointerCapture(event.pointerId)) {
+      displayCanvas.releasePointerCapture(event.pointerId);
+    }
+    render();
+    return;
+  }
+
   if (!state.isDrawing) {
     return;
   }
@@ -527,6 +774,10 @@ function resizeGrid(newWidth, newHeight) {
   pixelCtx.clearRect(0, 0, state.width, state.height);
   pixelCtx.drawImage(old, 0, 0);
   state.exportArea = normalizeExportArea(state.exportArea);
+  if (state.selection) {
+    state.selection = normalizeExportArea(state.selection);
+  }
+  resetSelectionInteraction();
   syncExportInputLimits();
   syncExportInputs();
   clearHistory();
@@ -549,6 +800,8 @@ function cropCanvasToExportArea() {
   pixelCtx.drawImage(cropped, 0, 0);
   gridWidthInput.value = String(state.width);
   gridHeightInput.value = String(state.height);
+  state.selection = null;
+  resetSelectionInteraction();
   setFullExportArea();
   clearHistory();
   render();
@@ -628,6 +881,9 @@ function handleShortcuts(event) {
   if (key === "p") {
     event.preventDefault();
     setTool("pencil");
+  } else if (key === "v") {
+    event.preventDefault();
+    setTool("select");
   } else if (key === "e") {
     event.preventDefault();
     setTool("eraser");
@@ -722,6 +978,7 @@ resetExportAreaBtn.addEventListener("click", () => {
   setFullExportArea();
   render();
 });
+snapToDrawnBtn.addEventListener("click", snapExportAreaToDrawn);
 cropToExportBtn.addEventListener("click", cropCanvasToExportArea);
 showExportBoundsToggle.addEventListener("change", () => {
   state.showExportBounds = showExportBoundsToggle.checked;
@@ -756,6 +1013,8 @@ importInput.addEventListener("change", () => {
     pixelCtx.clearRect(0, 0, state.width, state.height);
     pixelCtx.imageSmoothingEnabled = false;
     pixelCtx.drawImage(image, 0, 0, state.width, state.height);
+    state.selection = null;
+    resetSelectionInteraction();
     render();
     URL.revokeObjectURL(image.src);
     importInput.value = "";
@@ -767,7 +1026,6 @@ displayCanvas.addEventListener("pointerdown", startStroke);
 displayCanvas.addEventListener("pointermove", continueStroke);
 displayCanvas.addEventListener("pointerup", endStroke);
 displayCanvas.addEventListener("pointercancel", endStroke);
-displayCanvas.addEventListener("pointerleave", endStroke);
 document.addEventListener("keydown", handleShortcuts);
 
 initialize();

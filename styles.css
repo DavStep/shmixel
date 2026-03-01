@@ -1,17 +1,17 @@
 :root {
   --bg: #181818;
-  --line: rgba(92, 96, 104, 0.36);
-  --line-soft: rgba(86, 90, 98, 0.24);
-  --text: #d6d8dd;
-  --text-muted: #9197a1;
-  --accent: #a3a8b1;
-  --accent-soft: #787f89;
-  --glass: rgba(19, 21, 24, 0.72);
-  --glass-strong: rgba(15, 17, 20, 0.82);
-  --glass-control: rgba(23, 25, 29, 0.74);
+  --line: rgba(96, 96, 96, 0.36);
+  --line-soft: rgba(88, 88, 88, 0.24);
+  --text: #d8d8d8;
+  --text-muted: #969696;
+  --accent: #a7a7a7;
+  --accent-soft: #7f7f7f;
+  --glass: rgba(21, 21, 21, 0.72);
+  --glass-strong: rgba(17, 17, 17, 0.82);
+  --glass-control: rgba(25, 25, 25, 0.74);
   --shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
-  --checker-base: #24272d;
-  --checker-tint: rgba(213, 218, 225, 0.07);
+  --checker-base: #262626;
+  --checker-tint: rgba(218, 218, 218, 0.07);
 }
 
 * {
@@ -48,7 +48,7 @@ body {
   border: 1px solid var(--line);
   border-radius: 8px;
   background:
-    linear-gradient(180deg, rgba(114, 121, 132, 0.08) 0%, rgba(49, 53, 59, 0.02) 100%),
+    linear-gradient(180deg, rgba(122, 122, 122, 0.08) 0%, rgba(52, 52, 52, 0.02) 100%),
     var(--glass);
   backdrop-filter: blur(14px) saturate(135%);
   -webkit-backdrop-filter: blur(14px) saturate(135%);
@@ -113,29 +113,29 @@ input {
 }
 
 button {
-  border: 1px solid rgba(90, 95, 104, 0.46);
+  border: 1px solid #4e4e4e;
   border-radius: 6px;
   padding: 8px 10px;
   color: var(--text);
-  background: var(--glass-control);
-  backdrop-filter: blur(8px) saturate(125%);
-  -webkit-backdrop-filter: blur(8px) saturate(125%);
+  background: #2a2a2a;
   cursor: pointer;
   transition: border-color 130ms ease, background-color 130ms ease, box-shadow 130ms ease;
 }
 
 button:hover {
-  border-color: rgba(118, 124, 134, 0.56);
-  box-shadow: 0 0 0 1px rgba(108, 114, 123, 0.14) inset;
+  border-color: #626262;
+  background: #313131;
+  box-shadow: 0 0 0 1px rgba(112, 112, 112, 0.18) inset;
 }
 
 button:active {
-  background: rgba(17, 19, 23, 0.86);
+  background: #242424;
 }
 
 button.active {
-  border-color: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px var(--accent-soft);
+  border-color: #7a7a7a;
+  background: #303030;
+  box-shadow: inset 0 0 0 1px rgba(126, 126, 126, 0.35);
 }
 
 button:disabled {
@@ -163,10 +163,10 @@ button:disabled {
 #colorPicker {
   width: 46px;
   height: 30px;
-  border: 1px solid rgba(90, 95, 104, 0.46);
+  border: 1px solid rgba(96, 96, 96, 0.46);
   border-radius: 4px;
   padding: 0;
-  background: rgba(21, 23, 28, 0.74);
+  background: rgba(24, 24, 24, 0.74);
   appearance: none;
   -webkit-appearance: none;
 }
@@ -208,13 +208,13 @@ button:disabled {
   width: 20px;
   height: 20px;
   border-radius: 4px;
-  border: 1px solid rgba(102, 108, 117, 0.38);
+  border: 1px solid rgba(110, 110, 110, 0.38);
   cursor: pointer;
 }
 
 .swatch.active {
   border-color: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(120, 127, 138, 0.35);
+  box-shadow: inset 0 0 0 1px rgba(126, 126, 126, 0.35);
 }
 
 .input-grid {
@@ -231,10 +231,10 @@ button:disabled {
 }
 
 .panel input[type="number"] {
-  border: 1px solid rgba(90, 95, 104, 0.46);
+  border: 1px solid rgba(96, 96, 96, 0.46);
   border-radius: 6px;
   padding: 8px;
-  background: rgba(30, 33, 38, 0.8);
+  background: rgba(34, 34, 34, 0.8);
   backdrop-filter: blur(8px) saturate(120%);
   -webkit-backdrop-filter: blur(8px) saturate(120%);
   color: var(--text);
@@ -247,7 +247,7 @@ button:disabled {
 
 button:focus-visible,
 input:focus-visible {
-  outline: 1px solid rgba(112, 118, 128, 0.56);
+  outline: 1px solid rgba(118, 118, 118, 0.56);
   outline-offset: 1px;
 }
 
@@ -269,7 +269,7 @@ input:focus-visible {
   border: 1px solid var(--line);
   border-radius: 8px;
   background:
-    linear-gradient(180deg, rgba(120, 127, 138, 0.09) 0%, rgba(39, 43, 49, 0.02) 100%),
+    linear-gradient(180deg, rgba(126, 126, 126, 0.09) 0%, rgba(44, 44, 44, 0.02) 100%),
     var(--glass-strong);
   backdrop-filter: blur(16px) saturate(130%);
   -webkit-backdrop-filter: blur(16px) saturate(130%);
@@ -310,7 +310,7 @@ input:focus-visible {
   touch-action: none;
   border-radius: 2px;
   background: #ffffff;
-  box-shadow: 0 0 0 1px #0a0e16, 0 8px 22px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 0 1px #101010, 0 8px 22px rgba(0, 0, 0, 0.45);
 }
 
 #status {
@@ -323,6 +323,10 @@ input:focus-visible {
 
 .export-grid-actions {
   margin-top: 8px;
+}
+
+.export-grid-actions button:last-child {
+  grid-column: auto;
 }
 
 @keyframes app-fade {

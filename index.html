@@ -21,19 +21,20 @@
           <div class="panel-block">
             <h2>Tools</h2>
             <div class="tool-grid">
+              <button class="tool-btn" data-tool="select" type="button">Select</button>
               <button class="tool-btn active" data-tool="pencil" type="button">Pencil</button>
               <button class="tool-btn" data-tool="eraser" type="button">Eraser</button>
               <button class="tool-btn" data-tool="fill" type="button">Bucket</button>
               <button class="tool-btn" data-tool="eyedropper" type="button">Pick</button>
             </div>
-            <p class="hint">Keys: P/E/B/I tools, G grid, [ ] zoom, Ctrl/Cmd+Z undo</p>
+            <p class="hint">Keys: V/P/E/B/I tools, G grid, [ ] zoom, Ctrl/Cmd+Z undo</p>
           </div>
 
           <div class="panel-block">
             <h2>Color</h2>
             <label class="color-row" for="colorPicker">
-              <input id="colorPicker" type="color" value="#aab4c2" />
-              <span id="colorValue">#aab4c2</span>
+              <input id="colorPicker" type="color" value="#a8a8a8" />
+              <span id="colorValue">#a8a8a8</span>
             </label>
             <div class="palette-row">
               <div id="palette" class="palette"></div>
@@ -87,6 +88,7 @@
             <div class="action-grid export-grid-actions">
               <button id="applyExportAreaBtn" type="button">Set Area</button>
               <button id="resetExportAreaBtn" type="button">Full Canvas</button>
+              <button id="snapToDrawnBtn" type="button">Snap To Drawn</button>
               <button id="cropToExportBtn" type="button">Crop To Area</button>
             </div>
             <label class="check-row">
