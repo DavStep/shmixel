@@ -13,6 +13,12 @@ const gridHeightInput = document.getElementById("gridHeightInput");
 const resizeBtn = document.getElementById("resizeBtn");
 const zoomRange = document.getElementById("zoomRange");
 const gridToggle = document.getElementById("gridToggle");
+
+const addLayerBtn = document.getElementById("addLayerBtn");
+const deleteLayerBtn = document.getElementById("deleteLayerBtn");
+const mergeDownBtn = document.getElementById("mergeDownBtn");
+const layersList = document.getElementById("layersList");
+
 const exportXInput = document.getElementById("exportXInput");
 const exportYInput = document.getElementById("exportYInput");
 const exportWidthInput = document.getElementById("exportWidthInput");
@@ -29,11 +35,14 @@ const clearBtn = document.getElementById("clearBtn");
 const exportBtn = document.getElementById("exportBtn");
 const importBtn = document.getElementById("importBtn");
 const importInput = document.getElementById("importInput");
+const saveProjectBtn = document.getElementById("saveProjectBtn");
+const loadProjectBtn = document.getElementById("loadProjectBtn");
+const projectImportInput = document.getElementById("projectImportInput");
 const statusLabel = document.getElementById("status");
 
 const toolButtons = Array.from(document.querySelectorAll(".tool-btn"));
 
-const paletteColors = [
+const DEFAULT_PALETTE = [
   "#0f0f0f",
   "#171717",
   "#222222",
@@ -50,6 +59,8 @@ const paletteColors = [
   "#ffffff",
 ];
 
+const ALLOWED_TOOLS = ["select", "pencil", "eraser", "fill", "eyedropper"];
+
 const state = {
   width: 32,
   height: 32,
@@ -57,12 +68,20 @@ const state = {
   showGrid: true,
   tool: "pencil",
   color: "#a8a8a8",
+
+  layers: [],
+  activeLayerId: null,
+  nextLayerId: 1,
+
   isDrawing: false,
+  strokeBeforeLayerData: null,
   strokeBeforeSnapshot: null,
   lastPoint: null,
+
   undoStack: [],
   redoStack: [],
-  maxHistory: 50,
+  maxHistory: 40,
+
   showExportBounds: true,
   exportArea: {
     x: 0,
@@ -70,7 +89,9 @@ const state = {
     width: 32,
     height: 32,
   },
+
   selection: null,
+  selectionLayerId: null,
   selectionDraft: null,
   selectionInteraction: null,
   selectionStart: null,
@@ -80,10 +101,6 @@ const state = {
   selectionBeforeSnapshot: null,
   selectionPreviewCanvas: null,
 };
-
-const pixelCanvas = document.createElement("canvas");
-const pixelCtx = pixelCanvas.getContext("2d", { willReadFrequently: true });
-pixelCtx.imageSmoothingEnabled = false;
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -98,31 +115,173 @@ function toInt(value, fallback) {
 }
 
 function normalizeHex(hex) {
-  const value = hex.toLowerCase();
+  const value = String(hex || "").toLowerCase();
   if (/^#[0-9a-f]{6}$/.test(value)) {
     return value;
   }
   return "#000000";
 }
 
+function normalizePalette(colors) {
+  const unique = [];
+  for (const item of colors || []) {
+    const normalized = normalizeHex(item);
+    if (!unique.includes(normalized)) {
+      unique.push(normalized);
+    }
+  }
+  return unique.length > 0 ? unique.slice(0, 64) : [...DEFAULT_PALETTE];
+}
+
+function cloneImageData(imageData) {
+  return new ImageData(new Uint8ClampedArray(imageData.data), imageData.width, imageData.height);
+}
+
+function imageDataEquals(a, b) {
+  if (!a || !b || a.width !== b.width || a.height !== b.height) {
+    return false;
+  }
+  if (a.data.length !== b.data.length) {
+    return false;
+  }
+  for (let i = 0; i < a.data.length; i += 1) {
+    if (a.data[i] !== b.data[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function rgbaToHex(r, g, b) {
+  return (
+    "#" +
+    [r, g, b]
+      .map((n) => {
+        const hex = n.toString(16);
+        return hex.length === 1 ? `0${hex}` : hex;
+      })
+      .join("")
+  );
+}
+
+function hexToRgba(hex) {
+  const clean = normalizeHex(hex).slice(1);
+  return {
+    r: parseInt(clean.slice(0, 2), 16),
+    g: parseInt(clean.slice(2, 4), 16),
+    b: parseInt(clean.slice(4, 6), 16),
+    a: 255,
+  };
+}
+
+function createLayer(name, options = {}) {
+  const layerId = options.id != null ? toInt(options.id, state.nextLayerId) : state.nextLayerId;
+  const layerName = String(name || `Layer ${layerId}`).trim() || `Layer ${layerId}`;
+  const canvas = document.createElement("canvas");
+  canvas.width = state.width;
+  canvas.height = state.height;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = false;
+
+  state.nextLayerId = Math.max(state.nextLayerId, layerId + 1);
+
+  return {
+    id: layerId,
+    name: layerName,
+    visible: options.visible !== false,
+    canvas,
+    ctx,
+  };
+}
+
+function getLayerIndexById(layerId) {
+  return state.layers.findIndex((layer) => layer.id === layerId);
+}
+
+function getLayerById(layerId) {
+  return state.layers.find((layer) => layer.id === layerId) || null;
+}
+
+function getActiveLayer() {
+  return getLayerById(state.activeLayerId) || state.layers[state.layers.length - 1] || null;
+}
+
+function clearSelection() {
+  state.selection = null;
+  state.selectionLayerId = null;
+  resetSelectionInteraction();
+}
+
+function normalizeExportArea(area) {
+  const width = clamp(toInt(area.width, state.width), 1, state.width);
+  const height = clamp(toInt(area.height, state.height), 1, state.height);
+  const x = clamp(toInt(area.x, 0), 0, state.width - width);
+  const y = clamp(toInt(area.y, 0), 0, state.height - height);
+
+  return { x, y, width, height };
+}
+
+function syncExportInputLimits() {
+  exportXInput.max = String(Math.max(0, state.width - 1));
+  exportYInput.max = String(Math.max(0, state.height - 1));
+  exportWidthInput.max = String(state.width);
+  exportHeightInput.max = String(state.height);
+}
+
+function syncExportInputs() {
+  exportXInput.value = String(state.exportArea.x);
+  exportYInput.value = String(state.exportArea.y);
+  exportWidthInput.value = String(state.exportArea.width);
+  exportHeightInput.value = String(state.exportArea.height);
+}
+
+function ensureCanvasSize() {
+  displayCanvas.width = state.width * state.zoom;
+  displayCanvas.height = state.height * state.zoom;
+}
+
+function syncHistoryButtons() {
+  undoBtn.disabled = state.undoStack.length === 0;
+  redoBtn.disabled = state.redoStack.length === 0;
+}
+
+function clearHistory() {
+  state.undoStack = [];
+  state.redoStack = [];
+  syncHistoryButtons();
+}
+
+function createPaletteSwatch(color) {
+  const normalized = normalizeHex(color);
+  const swatch = document.createElement("button");
+  swatch.type = "button";
+  swatch.className = "swatch";
+  swatch.style.backgroundColor = normalized;
+  swatch.setAttribute("data-color", normalized);
+  swatch.setAttribute("aria-label", `Select ${normalized}`);
+  swatch.addEventListener("click", () => setColor(normalized));
+  return swatch;
+}
+
+function getPaletteColors() {
+  return Array.from(paletteRoot.querySelectorAll(".swatch"))
+    .map((node) => normalizeHex(node.dataset.color || ""))
+    .filter((value, index, list) => list.indexOf(value) === index);
+}
+
+function setPalette(colors) {
+  const normalized = normalizePalette(colors);
+  paletteRoot.innerHTML = "";
+  for (const color of normalized) {
+    paletteRoot.appendChild(createPaletteSwatch(color));
+  }
+  updatePaletteSelection();
+}
+
 function setColor(newColor) {
   state.color = normalizeHex(newColor);
   colorPicker.value = state.color;
   colorValue.textContent = state.color;
-  updatePaletteSelection();
-}
-
-function initPalette() {
-  for (const color of paletteColors) {
-    const swatch = document.createElement("button");
-    swatch.type = "button";
-    swatch.className = "swatch";
-    swatch.style.backgroundColor = color;
-    swatch.setAttribute("data-color", color);
-    swatch.setAttribute("aria-label", `Select ${color}`);
-    swatch.addEventListener("click", () => setColor(color));
-    paletteRoot.appendChild(swatch);
-  }
   updatePaletteSelection();
 }
 
@@ -148,8 +307,7 @@ function updateToolUI() {
 }
 
 function setTool(toolName) {
-  const allowed = ["select", "pencil", "eraser", "fill", "eyedropper"];
-  if (!allowed.includes(toolName)) {
+  if (!ALLOWED_TOOLS.includes(toolName)) {
     return;
   }
   state.tool = toolName;
@@ -157,100 +315,60 @@ function setTool(toolName) {
   updateStatus();
 }
 
-function normalizeExportArea(area) {
-  const width = clamp(toInt(area.width, state.width), 1, state.width);
-  const height = clamp(toInt(area.height, state.height), 1, state.height);
-  const x = clamp(toInt(area.x, 0), 0, state.width - width);
-  const y = clamp(toInt(area.y, 0), 0, state.height - height);
-
-  return { x, y, width, height };
+function refreshLayerActionButtons() {
+  const activeIndex = getLayerIndexById(state.activeLayerId);
+  deleteLayerBtn.disabled = state.layers.length <= 1;
+  mergeDownBtn.disabled = activeIndex <= 0;
 }
 
-function syncExportInputs() {
-  exportXInput.value = String(state.exportArea.x);
-  exportYInput.value = String(state.exportArea.y);
-  exportWidthInput.value = String(state.exportArea.width);
-  exportHeightInput.value = String(state.exportArea.height);
-}
-
-function syncExportInputLimits() {
-  exportXInput.max = String(Math.max(0, state.width - 1));
-  exportYInput.max = String(Math.max(0, state.height - 1));
-  exportWidthInput.max = String(state.width);
-  exportHeightInput.max = String(state.height);
-}
-
-function applyExportAreaFromInputs() {
-  const nextArea = normalizeExportArea({
-    x: toInt(exportXInput.value, 0),
-    y: toInt(exportYInput.value, 0),
-    width: toInt(exportWidthInput.value, state.width),
-    height: toInt(exportHeightInput.value, state.height),
-  });
-  state.exportArea = nextArea;
-  syncExportInputs();
-  render();
-}
-
-function setFullExportArea() {
-  state.exportArea = {
-    x: 0,
-    y: 0,
-    width: state.width,
-    height: state.height,
-  };
-  syncExportInputLimits();
-  syncExportInputs();
-}
-
-function updateStatus() {
-  const toolNames = {
-    select: "Select",
-    pencil: "Pencil",
-    eraser: "Eraser",
-    fill: "Bucket",
-    eyedropper: "Pick",
-  };
-  statusLabel.textContent = `${state.width} x ${state.height} | ${toolNames[state.tool]} | Export ${state.exportArea.width}x${state.exportArea.height} @ (${state.exportArea.x},${state.exportArea.y})`;
-}
-
-function ensureCanvasSize() {
-  pixelCanvas.width = state.width;
-  pixelCanvas.height = state.height;
-
-  displayCanvas.width = state.width * state.zoom;
-  displayCanvas.height = state.height * state.zoom;
-}
-
-function clearHistory() {
-  state.undoStack = [];
-  state.redoStack = [];
-  syncHistoryButtons();
-}
-
-function cloneImageData(imageData) {
-  return new ImageData(new Uint8ClampedArray(imageData.data), imageData.width, imageData.height);
-}
-
-function imageDataEquals(a, b) {
-  if (a.width !== b.width || a.height !== b.height) {
-    return false;
-  }
-  const left = a.data;
-  const right = b.data;
-  if (left.length !== right.length) {
-    return false;
-  }
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) {
-      return false;
+function renderLayersUI() {
+  layersList.innerHTML = "";
+  for (let i = state.layers.length - 1; i >= 0; i -= 1) {
+    const layer = state.layers[i];
+    const item = document.createElement("div");
+    item.className = "layer-item";
+    item.dataset.layerId = String(layer.id);
+    item.dataset.visible = layer.visible ? "true" : "false";
+    if (layer.id === state.activeLayerId) {
+      item.classList.add("active");
     }
+
+    const visibilityBtn = document.createElement("button");
+    visibilityBtn.type = "button";
+    visibilityBtn.className = "layer-visibility";
+    visibilityBtn.dataset.layerAction = "toggle-visibility";
+    visibilityBtn.textContent = layer.visible ? "On" : "Off";
+
+    const nameBtn = document.createElement("button");
+    nameBtn.type = "button";
+    nameBtn.className = "layer-select-btn";
+    nameBtn.dataset.layerAction = "select";
+    nameBtn.textContent = layer.name;
+    nameBtn.title = layer.name;
+
+    item.appendChild(visibilityBtn);
+    item.appendChild(nameBtn);
+    layersList.appendChild(item);
   }
-  return true;
+  refreshLayerActionButtons();
+}
+
+function setActiveLayer(layerId, options = {}) {
+  if (getLayerIndexById(layerId) === -1) {
+    return;
+  }
+  state.activeLayerId = layerId;
+  if (state.selectionLayerId !== layerId) {
+    clearSelection();
+  }
+  renderLayersUI();
+  if (!options.silent) {
+    render();
+  }
 }
 
 function pushHistorySnapshot(snapshot) {
-  state.undoStack.push(cloneImageData(snapshot));
+  state.undoStack.push(snapshot);
   if (state.undoStack.length > state.maxHistory) {
     state.undoStack.shift();
   }
@@ -258,14 +376,104 @@ function pushHistorySnapshot(snapshot) {
   syncHistoryButtons();
 }
 
-function pushHistory() {
-  const snapshot = pixelCtx.getImageData(0, 0, state.width, state.height);
-  pushHistorySnapshot(snapshot);
+function captureProjectSnapshot() {
+  return {
+    width: state.width,
+    height: state.height,
+    zoom: state.zoom,
+    showGrid: state.showGrid,
+    showExportBounds: state.showExportBounds,
+    tool: state.tool,
+    color: state.color,
+    exportArea: { ...state.exportArea },
+    activeLayerId: state.activeLayerId,
+    nextLayerId: state.nextLayerId,
+    palette: getPaletteColors(),
+    layers: state.layers.map((layer) => ({
+      id: layer.id,
+      name: layer.name,
+      visible: layer.visible,
+      imageData: cloneImageData(layer.ctx.getImageData(0, 0, state.width, state.height)),
+    })),
+    selection: state.selection ? { ...state.selection } : null,
+    selectionLayerId: state.selectionLayerId,
+  };
 }
 
-function syncHistoryButtons() {
-  undoBtn.disabled = state.undoStack.length === 0;
-  redoBtn.disabled = state.redoStack.length === 0;
+function restoreProjectSnapshot(snapshot) {
+  state.width = clamp(toInt(snapshot.width, state.width), 8, 128);
+  state.height = clamp(toInt(snapshot.height, state.height), 8, 128);
+  gridWidthInput.value = String(state.width);
+  gridHeightInput.value = String(state.height);
+
+  state.zoom = clamp(toInt(snapshot.zoom, state.zoom), 8, 32);
+  zoomRange.value = String(state.zoom);
+
+  state.showGrid = snapshot.showGrid !== false;
+  gridToggle.checked = state.showGrid;
+
+  state.showExportBounds = snapshot.showExportBounds !== false;
+  showExportBoundsToggle.checked = state.showExportBounds;
+
+  setPalette(snapshot.palette || DEFAULT_PALETTE);
+  setColor(snapshot.color || state.color);
+
+  state.layers = [];
+  state.nextLayerId = 1;
+
+  const layerSnapshots = Array.isArray(snapshot.layers) ? snapshot.layers : [];
+  for (const layerSnapshot of layerSnapshots) {
+    const layer = createLayer(layerSnapshot.name, {
+      id: toInt(layerSnapshot.id, state.nextLayerId),
+      visible: layerSnapshot.visible !== false,
+    });
+    if (layerSnapshot.imageData) {
+      layer.ctx.putImageData(cloneImageData(layerSnapshot.imageData), 0, 0);
+    }
+    state.layers.push(layer);
+  }
+
+  if (state.layers.length === 0) {
+    const fallbackLayer = createLayer("Layer 1", { id: 1, visible: true });
+    state.layers.push(fallbackLayer);
+  }
+
+  const candidateLayerId = toInt(snapshot.activeLayerId, state.layers[state.layers.length - 1].id);
+  state.activeLayerId = getLayerById(candidateLayerId)
+    ? candidateLayerId
+    : state.layers[state.layers.length - 1].id;
+
+  state.nextLayerId = Math.max(
+    state.nextLayerId,
+    ...state.layers.map((layer) => layer.id + 1)
+  );
+
+  state.exportArea = normalizeExportArea(snapshot.exportArea || {
+    x: 0,
+    y: 0,
+    width: state.width,
+    height: state.height,
+  });
+
+  if (snapshot.selection && getLayerById(snapshot.selectionLayerId)) {
+    state.selection = normalizeExportArea(snapshot.selection);
+    state.selectionLayerId = snapshot.selectionLayerId;
+  } else {
+    state.selection = null;
+    state.selectionLayerId = null;
+  }
+  resetSelectionInteraction();
+
+  ensureCanvasSize();
+  syncExportInputLimits();
+  syncExportInputs();
+  setTool(snapshot.tool && ALLOWED_TOOLS.includes(snapshot.tool) ? snapshot.tool : state.tool);
+  renderLayersUI();
+  render();
+}
+
+function pushHistory() {
+  pushHistorySnapshot(captureProjectSnapshot());
 }
 
 function getExportCanvas() {
@@ -276,7 +484,12 @@ function getExportCanvas() {
   const outCtx = out.getContext("2d");
   outCtx.imageSmoothingEnabled = false;
   outCtx.clearRect(0, 0, width, height);
-  outCtx.drawImage(pixelCanvas, x, y, width, height, 0, 0, width, height);
+  for (const layer of state.layers) {
+    if (!layer.visible) {
+      continue;
+    }
+    outCtx.drawImage(layer.canvas, x, y, width, height, 0, 0, width, height);
+  }
   return out;
 }
 
@@ -315,16 +528,18 @@ function beginSelectionMarquee(point) {
 }
 
 function beginSelectionMove(point) {
-  const selection = state.selection;
-  if (!selection) {
+  const layer = getActiveLayer();
+  if (!layer || !state.selection) {
     return;
   }
+
+  const selection = state.selection;
   const preview = document.createElement("canvas");
   preview.width = selection.width;
   preview.height = selection.height;
   const previewCtx = preview.getContext("2d");
   previewCtx.imageSmoothingEnabled = false;
-  const data = pixelCtx.getImageData(selection.x, selection.y, selection.width, selection.height);
+  const data = layer.ctx.getImageData(selection.x, selection.y, selection.width, selection.height);
   previewCtx.putImageData(data, 0, 0);
 
   state.selectionInteraction = "move";
@@ -334,7 +549,7 @@ function beginSelectionMove(point) {
     x: point.x - selection.x,
     y: point.y - selection.y,
   };
-  state.selectionBeforeSnapshot = pixelCtx.getImageData(0, 0, state.width, state.height);
+  state.selectionBeforeSnapshot = captureProjectSnapshot();
   state.selectionPreviewCanvas = preview;
 }
 
@@ -361,14 +576,16 @@ function commitSelectionMove() {
     resetSelectionInteraction();
     return;
   }
+
   const source = state.selectionSource;
   const target = state.selectionTarget;
   const moved = source.x !== target.x || source.y !== target.y;
+  const layer = getLayerById(state.selectionLayerId);
 
-  if (moved && state.selectionBeforeSnapshot) {
+  if (moved && layer && state.selectionBeforeSnapshot) {
     pushHistorySnapshot(state.selectionBeforeSnapshot);
-    pixelCtx.clearRect(source.x, source.y, source.width, source.height);
-    pixelCtx.drawImage(state.selectionPreviewCanvas, target.x, target.y);
+    layer.ctx.clearRect(source.x, source.y, source.width, source.height);
+    layer.ctx.drawImage(state.selectionPreviewCanvas, target.x, target.y);
     state.selection = { ...target };
   }
 
@@ -378,6 +595,7 @@ function commitSelectionMove() {
 function finalizeSelectionMarquee() {
   if (state.selectionDraft) {
     state.selection = normalizeExportArea(state.selectionDraft);
+    state.selectionLayerId = state.activeLayerId;
   }
   resetSelectionInteraction();
 }
@@ -385,19 +603,18 @@ function finalizeSelectionMarquee() {
 function drawSelectionOverlay() {
   const marquee = state.selectionInteraction === "marquee" ? state.selectionDraft : null;
   const moving = state.selectionInteraction === "move";
-  const active =
-    marquee ||
-    (moving ? state.selectionTarget : state.selection) ||
-    null;
+  const selectedOnActiveLayer =
+    state.selection && state.selectionLayerId === state.activeLayerId ? state.selection : null;
 
-  if (!active || (state.tool !== "select" && !state.selectionInteraction)) {
+  const activeRect = marquee || (moving ? state.selectionTarget : selectedOnActiveLayer);
+  if (!activeRect || (state.tool !== "select" && !state.selectionInteraction)) {
     return;
   }
 
-  const startX = active.x * state.zoom + 0.5;
-  const startY = active.y * state.zoom + 0.5;
-  const boxWidth = active.width * state.zoom;
-  const boxHeight = active.height * state.zoom;
+  const startX = activeRect.x * state.zoom + 0.5;
+  const startY = activeRect.y * state.zoom + 0.5;
+  const boxWidth = activeRect.width * state.zoom;
+  const boxHeight = activeRect.height * state.zoom;
 
   if (moving && state.selectionSource) {
     const sourceX = state.selectionSource.x * state.zoom + 0.5;
@@ -414,7 +631,13 @@ function drawSelectionOverlay() {
     displayCtx.save();
     displayCtx.globalAlpha = 0.88;
     displayCtx.imageSmoothingEnabled = false;
-    displayCtx.drawImage(state.selectionPreviewCanvas, startX - 0.5, startY - 0.5, boxWidth, boxHeight);
+    displayCtx.drawImage(
+      state.selectionPreviewCanvas,
+      startX - 0.5,
+      startY - 0.5,
+      boxWidth,
+      boxHeight
+    );
     displayCtx.restore();
   }
 
@@ -428,31 +651,43 @@ function drawSelectionOverlay() {
   displayCtx.restore();
 }
 
-function getDrawnBounds() {
-  const pixels = pixelCtx.getImageData(0, 0, state.width, state.height).data;
+function getDrawnBounds(options = {}) {
+  const visibleOnly = options.visibleOnly !== false;
+  const layerId = options.layerId ?? null;
+
   let minX = state.width;
   let minY = state.height;
   let maxX = -1;
   let maxY = -1;
 
-  for (let y = 0; y < state.height; y += 1) {
-    const rowOffset = y * state.width * 4;
-    for (let x = 0; x < state.width; x += 1) {
-      const alpha = pixels[rowOffset + x * 4 + 3];
-      if (alpha === 0) {
-        continue;
-      }
-      if (x < minX) {
-        minX = x;
-      }
-      if (y < minY) {
-        minY = y;
-      }
-      if (x > maxX) {
-        maxX = x;
-      }
-      if (y > maxY) {
-        maxY = y;
+  for (const layer of state.layers) {
+    if (layerId != null && layer.id !== layerId) {
+      continue;
+    }
+    if (visibleOnly && !layer.visible) {
+      continue;
+    }
+
+    const pixels = layer.ctx.getImageData(0, 0, state.width, state.height).data;
+    for (let y = 0; y < state.height; y += 1) {
+      const rowOffset = y * state.width * 4;
+      for (let x = 0; x < state.width; x += 1) {
+        const alpha = pixels[rowOffset + x * 4 + 3];
+        if (alpha === 0) {
+          continue;
+        }
+        if (x < minX) {
+          minX = x;
+        }
+        if (y < minY) {
+          minY = y;
+        }
+        if (x > maxX) {
+          maxX = x;
+        }
+        if (y > maxY) {
+          maxY = y;
+        }
       }
     }
   }
@@ -470,7 +705,7 @@ function getDrawnBounds() {
 }
 
 function snapExportAreaToDrawn() {
-  const bounds = getDrawnBounds();
+  const bounds = getDrawnBounds({ visibleOnly: true });
   if (!bounds) {
     setFullExportArea();
     render();
@@ -482,10 +717,29 @@ function snapExportAreaToDrawn() {
   render();
 }
 
+function updateStatus() {
+  const toolNames = {
+    select: "Select",
+    pencil: "Pencil",
+    eraser: "Eraser",
+    fill: "Bucket",
+    eyedropper: "Pick",
+  };
+  const layer = getActiveLayer();
+  const layerLabel = layer ? layer.name : "No Layer";
+  statusLabel.textContent = `${state.width} x ${state.height} | ${toolNames[state.tool]} | Layer ${layerLabel} | Export ${state.exportArea.width}x${state.exportArea.height} @ (${state.exportArea.x},${state.exportArea.y})`;
+}
+
 function render() {
   displayCtx.clearRect(0, 0, displayCanvas.width, displayCanvas.height);
   displayCtx.imageSmoothingEnabled = false;
-  displayCtx.drawImage(pixelCanvas, 0, 0, displayCanvas.width, displayCanvas.height);
+
+  for (const layer of state.layers) {
+    if (!layer.visible) {
+      continue;
+    }
+    displayCtx.drawImage(layer.canvas, 0, 0, displayCanvas.width, displayCanvas.height);
+  }
 
   if (state.showGrid && state.zoom >= 8) {
     displayCtx.strokeStyle = "rgba(184, 184, 184, 0.26)";
@@ -525,7 +779,6 @@ function render() {
   }
 
   drawSelectionOverlay();
-
   updateStatus();
 }
 
@@ -540,42 +793,34 @@ function screenToCell(event) {
 }
 
 function drawCell(x, y, color) {
-  pixelCtx.fillStyle = color;
-  pixelCtx.fillRect(x, y, 1, 1);
+  const layer = getActiveLayer();
+  if (!layer) {
+    return;
+  }
+  layer.ctx.fillStyle = color;
+  layer.ctx.fillRect(x, y, 1, 1);
 }
 
 function eraseCell(x, y) {
-  pixelCtx.clearRect(x, y, 1, 1);
+  const layer = getActiveLayer();
+  if (!layer) {
+    return;
+  }
+  layer.ctx.clearRect(x, y, 1, 1);
 }
 
 function getCellColor(x, y) {
-  const data = pixelCtx.getImageData(x, y, 1, 1).data;
-  if (data[3] === 0) {
-    return null;
+  for (let index = state.layers.length - 1; index >= 0; index -= 1) {
+    const layer = state.layers[index];
+    if (!layer.visible) {
+      continue;
+    }
+    const data = layer.ctx.getImageData(x, y, 1, 1).data;
+    if (data[3] > 0) {
+      return rgbaToHex(data[0], data[1], data[2]);
+    }
   }
-  return rgbaToHex(data[0], data[1], data[2]);
-}
-
-function rgbaToHex(r, g, b) {
-  return (
-    "#" +
-    [r, g, b]
-      .map((n) => {
-        const hex = n.toString(16);
-        return hex.length === 1 ? `0${hex}` : hex;
-      })
-      .join("")
-  );
-}
-
-function hexToRgba(hex) {
-  const clean = normalizeHex(hex).slice(1);
-  return {
-    r: parseInt(clean.slice(0, 2), 16),
-    g: parseInt(clean.slice(2, 4), 16),
-    b: parseInt(clean.slice(4, 6), 16),
-    a: 255,
-  };
+  return null;
 }
 
 function drawLine(from, to, fn) {
@@ -608,7 +853,12 @@ function drawLine(from, to, fn) {
 }
 
 function fillFrom(startX, startY) {
-  const image = pixelCtx.getImageData(0, 0, state.width, state.height);
+  const layer = getActiveLayer();
+  if (!layer) {
+    return false;
+  }
+
+  const image = layer.ctx.getImageData(0, 0, state.width, state.height);
   const data = image.data;
   const targetIndex = (startY * state.width + startX) * 4;
   const target = {
@@ -634,32 +884,33 @@ function fillFrom(startX, startY) {
     if (!current) {
       continue;
     }
+
     const x = current[0];
     const y = current[1];
     if (x < 0 || y < 0 || x >= state.width || y >= state.height) {
       continue;
     }
-    const idx = (y * state.width + x) * 4;
 
+    const index = (y * state.width + x) * 4;
     const matchesTarget =
-      data[idx] === target.r &&
-      data[idx + 1] === target.g &&
-      data[idx + 2] === target.b &&
-      data[idx + 3] === target.a;
+      data[index] === target.r &&
+      data[index + 1] === target.g &&
+      data[index + 2] === target.b &&
+      data[index + 3] === target.a;
 
     if (!matchesTarget) {
       continue;
     }
 
-    data[idx] = replacement.r;
-    data[idx + 1] = replacement.g;
-    data[idx + 2] = replacement.b;
-    data[idx + 3] = replacement.a;
+    data[index] = replacement.r;
+    data[index + 1] = replacement.g;
+    data[index + 2] = replacement.b;
+    data[index + 3] = replacement.a;
 
     stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
   }
 
-  pixelCtx.putImageData(image, 0, 0);
+  layer.ctx.putImageData(image, 0, 0);
   return true;
 }
 
@@ -671,16 +922,22 @@ function applyToolAt(point, lineFrom = null) {
       drawCell(point.x, point.y, state.color);
     }
     return true;
-  } else if (state.tool === "eraser") {
+  }
+
+  if (state.tool === "eraser") {
     if (lineFrom) {
       drawLine(lineFrom, point, eraseCell);
     } else {
       eraseCell(point.x, point.y);
     }
     return true;
-  } else if (state.tool === "fill") {
+  }
+
+  if (state.tool === "fill") {
     return fillFrom(point.x, point.y);
-  } else if (state.tool === "eyedropper") {
+  }
+
+  if (state.tool === "eyedropper") {
     const color = getCellColor(point.x, point.y);
     if (color) {
       setColor(color);
@@ -688,6 +945,7 @@ function applyToolAt(point, lineFrom = null) {
     }
     return false;
   }
+
   return false;
 }
 
@@ -697,7 +955,11 @@ function startStroke(event) {
 
   if (state.tool === "select") {
     displayCanvas.setPointerCapture(event.pointerId);
-    if (state.selection && pointInRect(point, state.selection)) {
+    if (
+      state.selection &&
+      state.selectionLayerId === state.activeLayerId &&
+      pointInRect(point, state.selection)
+    ) {
       beginSelectionMove(point);
     } else {
       beginSelectionMarquee(point);
@@ -713,7 +975,7 @@ function startStroke(event) {
   }
 
   if (state.tool === "fill") {
-    const before = pixelCtx.getImageData(0, 0, state.width, state.height);
+    const before = captureProjectSnapshot();
     const changed = applyToolAt(point);
     if (changed) {
       pushHistorySnapshot(before);
@@ -722,8 +984,14 @@ function startStroke(event) {
     return;
   }
 
+  const activeLayer = getActiveLayer();
+  if (!activeLayer) {
+    return;
+  }
+
   state.isDrawing = true;
-  state.strokeBeforeSnapshot = pixelCtx.getImageData(0, 0, state.width, state.height);
+  state.strokeBeforeSnapshot = captureProjectSnapshot();
+  state.strokeBeforeLayerData = activeLayer.ctx.getImageData(0, 0, state.width, state.height);
   state.lastPoint = point;
   displayCanvas.setPointerCapture(event.pointerId);
   applyToolAt(point);
@@ -771,14 +1039,18 @@ function endStroke(event) {
   if (!state.isDrawing) {
     return;
   }
-  const before = state.strokeBeforeSnapshot;
-  if (before) {
-    const after = pixelCtx.getImageData(0, 0, state.width, state.height);
-    if (!imageDataEquals(before, after)) {
-      pushHistorySnapshot(before);
+
+  const beforeLayer = state.strokeBeforeLayerData;
+  const activeLayer = getActiveLayer();
+  if (beforeLayer && activeLayer) {
+    const afterLayer = activeLayer.ctx.getImageData(0, 0, state.width, state.height);
+    if (!imageDataEquals(beforeLayer, afterLayer) && state.strokeBeforeSnapshot) {
+      pushHistorySnapshot(state.strokeBeforeSnapshot);
     }
   }
+
   state.isDrawing = false;
+  state.strokeBeforeLayerData = null;
   state.strokeBeforeSnapshot = null;
   state.lastPoint = null;
   if (displayCanvas.hasPointerCapture(event.pointerId)) {
@@ -786,50 +1058,72 @@ function endStroke(event) {
   }
 }
 
-function resizeGrid(newWidth, newHeight) {
-  const old = document.createElement("canvas");
-  old.width = state.width;
-  old.height = state.height;
-  const oldCtx = old.getContext("2d");
-  oldCtx.imageSmoothingEnabled = false;
-  oldCtx.drawImage(pixelCanvas, 0, 0);
+function resizeLayerCanvases(newWidth, newHeight) {
+  for (const layer of state.layers) {
+    const oldCanvas = layer.canvas;
+    const nextCanvas = document.createElement("canvas");
+    nextCanvas.width = newWidth;
+    nextCanvas.height = newHeight;
+    const nextCtx = nextCanvas.getContext("2d", { willReadFrequently: true });
+    nextCtx.imageSmoothingEnabled = false;
+    nextCtx.drawImage(oldCanvas, 0, 0);
+    layer.canvas = nextCanvas;
+    layer.ctx = nextCtx;
+  }
+}
 
+function resizeGrid(newWidth, newHeight) {
+  if (newWidth === state.width && newHeight === state.height) {
+    return;
+  }
+
+  pushHistory();
   state.width = newWidth;
   state.height = newHeight;
-  ensureCanvasSize();
-  pixelCtx.clearRect(0, 0, state.width, state.height);
-  pixelCtx.drawImage(old, 0, 0);
+  resizeLayerCanvases(newWidth, newHeight);
+
   state.exportArea = normalizeExportArea(state.exportArea);
   if (state.selection) {
     state.selection = normalizeExportArea(state.selection);
   }
-  resetSelectionInteraction();
+
+  gridWidthInput.value = String(state.width);
+  gridHeightInput.value = String(state.height);
+  ensureCanvasSize();
   syncExportInputLimits();
   syncExportInputs();
-  clearHistory();
   render();
 }
 
 function cropCanvasToExportArea() {
   const { x, y, width, height } = state.exportArea;
-  const cropped = document.createElement("canvas");
-  cropped.width = width;
-  cropped.height = height;
-  const croppedCtx = cropped.getContext("2d");
-  croppedCtx.imageSmoothingEnabled = false;
-  croppedCtx.drawImage(pixelCanvas, x, y, width, height, 0, 0, width, height);
+  if (width === state.width && height === state.height && x === 0 && y === 0) {
+    return;
+  }
+
+  pushHistory();
+
+  for (const layer of state.layers) {
+    const cropped = document.createElement("canvas");
+    cropped.width = width;
+    cropped.height = height;
+    const croppedCtx = cropped.getContext("2d", { willReadFrequently: true });
+    croppedCtx.imageSmoothingEnabled = false;
+    croppedCtx.drawImage(layer.canvas, x, y, width, height, 0, 0, width, height);
+    layer.canvas = cropped;
+    layer.ctx = croppedCtx;
+  }
 
   state.width = width;
   state.height = height;
-  ensureCanvasSize();
-  pixelCtx.clearRect(0, 0, state.width, state.height);
-  pixelCtx.drawImage(cropped, 0, 0);
   gridWidthInput.value = String(state.width);
   gridHeightInput.value = String(state.height);
-  state.selection = null;
-  resetSelectionInteraction();
+
+  clearSelection();
   setFullExportArea();
-  clearHistory();
+  ensureCanvasSize();
+  syncExportInputLimits();
+  syncExportInputs();
   render();
 }
 
@@ -837,36 +1131,37 @@ function runUndo() {
   if (state.undoStack.length === 0) {
     return;
   }
-  const current = pixelCtx.getImageData(0, 0, state.width, state.height);
-  state.redoStack.push(cloneImageData(current));
+  const current = captureProjectSnapshot();
   const previous = state.undoStack.pop();
+  state.redoStack.push(current);
   if (previous) {
-    pixelCtx.putImageData(previous, 0, 0);
+    restoreProjectSnapshot(previous);
   }
   syncHistoryButtons();
-  render();
 }
 
 function runRedo() {
   if (state.redoStack.length === 0) {
     return;
   }
-  const current = pixelCtx.getImageData(0, 0, state.width, state.height);
-  state.undoStack.push(cloneImageData(current));
+  const current = captureProjectSnapshot();
   const next = state.redoStack.pop();
+  state.undoStack.push(current);
   if (next) {
-    pixelCtx.putImageData(next, 0, 0);
+    restoreProjectSnapshot(next);
   }
   syncHistoryButtons();
-  render();
 }
 
 function clearCanvas() {
-  if (!getDrawnBounds()) {
+  if (!getDrawnBounds({ visibleOnly: false })) {
     return;
   }
   pushHistory();
-  pixelCtx.clearRect(0, 0, state.width, state.height);
+  for (const layer of state.layers) {
+    layer.ctx.clearRect(0, 0, state.width, state.height);
+  }
+  clearSelection();
   render();
 }
 
@@ -905,6 +1200,7 @@ function handleShortcuts(event) {
     }
     return;
   }
+
   if (withModifier && key === "y") {
     event.preventDefault();
     runRedo();
@@ -943,15 +1239,233 @@ function handleShortcuts(event) {
   }
 }
 
-function initialize() {
-  setColor(state.color);
-  initPalette();
-  setFullExportArea();
-  setTool(state.tool);
-  showExportBoundsToggle.checked = state.showExportBounds;
-  ensureCanvasSize();
+function toggleLayerVisibility(layerId) {
+  const layer = getLayerById(layerId);
+  if (!layer) {
+    return;
+  }
+  pushHistory();
+  layer.visible = !layer.visible;
+  renderLayersUI();
   render();
-  syncHistoryButtons();
+}
+
+function addLayer() {
+  pushHistory();
+  const activeIndex = getLayerIndexById(state.activeLayerId);
+  const insertIndex = activeIndex >= 0 ? activeIndex + 1 : state.layers.length;
+  const layer = createLayer(`Layer ${state.nextLayerId}`);
+  state.layers.splice(insertIndex, 0, layer);
+  setActiveLayer(layer.id, { silent: true });
+  renderLayersUI();
+  render();
+}
+
+function deleteActiveLayer() {
+  if (state.layers.length <= 1) {
+    return;
+  }
+  const activeIndex = getLayerIndexById(state.activeLayerId);
+  if (activeIndex === -1) {
+    return;
+  }
+
+  pushHistory();
+
+  const removed = state.layers.splice(activeIndex, 1)[0];
+  const nextIndex = Math.min(activeIndex, state.layers.length - 1);
+  state.activeLayerId = state.layers[nextIndex].id;
+  if (state.selectionLayerId === removed.id) {
+    clearSelection();
+  }
+
+  renderLayersUI();
+  render();
+}
+
+function mergeLayerDown() {
+  const activeIndex = getLayerIndexById(state.activeLayerId);
+  if (activeIndex <= 0) {
+    return;
+  }
+
+  pushHistory();
+
+  const top = state.layers[activeIndex];
+  const bottom = state.layers[activeIndex - 1];
+  bottom.ctx.drawImage(top.canvas, 0, 0);
+
+  state.layers.splice(activeIndex, 1);
+  state.activeLayerId = bottom.id;
+  if (state.selectionLayerId === top.id) {
+    state.selectionLayerId = bottom.id;
+  }
+
+  renderLayersUI();
+  render();
+}
+
+function setFullExportArea() {
+  state.exportArea = {
+    x: 0,
+    y: 0,
+    width: state.width,
+    height: state.height,
+  };
+  syncExportInputLimits();
+  syncExportInputs();
+}
+
+function applyExportAreaFromInputs() {
+  state.exportArea = normalizeExportArea({
+    x: toInt(exportXInput.value, 0),
+    y: toInt(exportYInput.value, 0),
+    width: toInt(exportWidthInput.value, state.width),
+    height: toInt(exportHeightInput.value, state.height),
+  });
+  syncExportInputs();
+  render();
+}
+
+function serializeProject() {
+  return {
+    version: 1,
+    width: state.width,
+    height: state.height,
+    zoom: state.zoom,
+    showGrid: state.showGrid,
+    showExportBounds: state.showExportBounds,
+    tool: state.tool,
+    color: state.color,
+    exportArea: { ...state.exportArea },
+    activeLayerId: state.activeLayerId,
+    nextLayerId: state.nextLayerId,
+    palette: getPaletteColors(),
+    selection: state.selection ? { ...state.selection } : null,
+    selectionLayerId: state.selectionLayerId,
+    layers: state.layers.map((layer) => ({
+      id: layer.id,
+      name: layer.name,
+      visible: layer.visible,
+      dataUrl: layer.canvas.toDataURL("image/png"),
+    })),
+  };
+}
+
+function downloadBlob(filename, blob) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 0);
+}
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error("Failed to load image asset"));
+    image.src = url;
+  });
+}
+
+async function applyProjectData(project) {
+  const nextWidth = clamp(toInt(project.width, state.width), 8, 128);
+  const nextHeight = clamp(toInt(project.height, state.height), 8, 128);
+  const layerSpecs = Array.isArray(project.layers) ? project.layers : [];
+  if (layerSpecs.length === 0) {
+    throw new Error("Project has no layers.");
+  }
+
+  state.width = nextWidth;
+  state.height = nextHeight;
+  gridWidthInput.value = String(state.width);
+  gridHeightInput.value = String(state.height);
+
+  state.zoom = clamp(toInt(project.zoom, state.zoom), 8, 32);
+  zoomRange.value = String(state.zoom);
+
+  state.showGrid = project.showGrid !== false;
+  gridToggle.checked = state.showGrid;
+
+  state.showExportBounds = project.showExportBounds !== false;
+  showExportBoundsToggle.checked = state.showExportBounds;
+
+  setPalette(project.palette || DEFAULT_PALETTE);
+  setColor(project.color || state.color);
+
+  state.layers = [];
+  state.nextLayerId = 1;
+
+  for (const spec of layerSpecs) {
+    const layer = createLayer(spec.name, {
+      id: toInt(spec.id, state.nextLayerId),
+      visible: spec.visible !== false,
+    });
+    if (typeof spec.dataUrl === "string" && spec.dataUrl.length > 0) {
+      const image = await loadImage(spec.dataUrl);
+      layer.ctx.clearRect(0, 0, state.width, state.height);
+      layer.ctx.drawImage(image, 0, 0);
+    }
+    state.layers.push(layer);
+  }
+
+  if (state.layers.length === 0) {
+    state.layers.push(createLayer("Layer 1", { id: 1, visible: true }));
+  }
+
+  const requestedActiveId = toInt(project.activeLayerId, state.layers[state.layers.length - 1].id);
+  state.activeLayerId = getLayerById(requestedActiveId)
+    ? requestedActiveId
+    : state.layers[state.layers.length - 1].id;
+
+  state.nextLayerId = Math.max(
+    state.nextLayerId,
+    ...state.layers.map((layer) => layer.id + 1)
+  );
+  state.nextLayerId = Math.max(state.nextLayerId, toInt(project.nextLayerId, state.nextLayerId));
+
+  state.exportArea = normalizeExportArea(project.exportArea || {
+    x: 0,
+    y: 0,
+    width: state.width,
+    height: state.height,
+  });
+
+  if (project.selection && getLayerById(project.selectionLayerId)) {
+    state.selection = normalizeExportArea(project.selection);
+    state.selectionLayerId = project.selectionLayerId;
+  } else {
+    state.selection = null;
+    state.selectionLayerId = null;
+  }
+  resetSelectionInteraction();
+  ensureCanvasSize();
+  syncExportInputLimits();
+  syncExportInputs();
+  setTool(project.tool && ALLOWED_TOOLS.includes(project.tool) ? project.tool : state.tool);
+  renderLayersUI();
+  render();
+}
+
+function initialize() {
+  setPalette(DEFAULT_PALETTE);
+  setColor(state.color);
+
+  const baseLayer = createLayer("Layer 1", { id: 1, visible: true });
+  state.layers = [baseLayer];
+  state.activeLayerId = baseLayer.id;
+
+  setFullExportArea();
+  showExportBoundsToggle.checked = state.showExportBounds;
+  gridToggle.checked = state.showGrid;
+  zoomRange.value = String(state.zoom);
+  setTool(state.tool);
+
+  ensureCanvasSize();
+  renderLayersUI();
+  clearHistory();
+  render();
 }
 
 toolButtons.forEach((btn) => {
@@ -965,34 +1479,25 @@ colorPicker.addEventListener("input", () => {
 });
 
 addSwatchBtn.addEventListener("click", () => {
-  const color = state.color;
-  const exists = Array.from(paletteRoot.querySelectorAll(".swatch")).some(
-    (node) => normalizeHex(node.dataset.color || "") === color
-  );
-  if (exists) {
+  const current = state.color;
+  const existing = getPaletteColors();
+  if (existing.includes(current)) {
     return;
   }
-  const swatch = document.createElement("button");
-  swatch.type = "button";
-  swatch.className = "swatch";
-  swatch.style.backgroundColor = color;
-  swatch.setAttribute("data-color", color);
-  swatch.setAttribute("aria-label", `Select ${color}`);
-  swatch.addEventListener("click", () => setColor(color));
-  paletteRoot.appendChild(swatch);
+  paletteRoot.appendChild(createPaletteSwatch(current));
   updatePaletteSelection();
 });
 
 resizeBtn.addEventListener("click", () => {
-  const newWidth = clamp(parseInt(gridWidthInput.value, 10) || 32, 8, 128);
-  const newHeight = clamp(parseInt(gridHeightInput.value, 10) || 32, 8, 128);
+  const newWidth = clamp(toInt(gridWidthInput.value, 32), 8, 128);
+  const newHeight = clamp(toInt(gridHeightInput.value, 32), 8, 128);
   gridWidthInput.value = String(newWidth);
   gridHeightInput.value = String(newHeight);
   resizeGrid(newWidth, newHeight);
 });
 
 zoomRange.addEventListener("input", () => {
-  state.zoom = clamp(parseInt(zoomRange.value, 10) || 16, 8, 32);
+  state.zoom = clamp(toInt(zoomRange.value, 16), 8, 32);
   ensureCanvasSize();
   render();
 });
@@ -1002,17 +1507,74 @@ gridToggle.addEventListener("change", () => {
   render();
 });
 
+addLayerBtn.addEventListener("click", addLayer);
+deleteLayerBtn.addEventListener("click", deleteActiveLayer);
+mergeDownBtn.addEventListener("click", mergeLayerDown);
+
+layersList.addEventListener("click", (event) => {
+  const item = event.target.closest(".layer-item");
+  if (!item) {
+    return;
+  }
+  const layerId = toInt(item.dataset.layerId, -1);
+  if (layerId < 0) {
+    return;
+  }
+
+  if (event.target.closest(".layer-visibility")) {
+    toggleLayerVisibility(layerId);
+    return;
+  }
+
+  if (event.target.closest(".layer-select-btn")) {
+    setActiveLayer(layerId);
+  }
+});
+
+layersList.addEventListener("dblclick", (event) => {
+  const button = event.target.closest(".layer-select-btn");
+  if (!button) {
+    return;
+  }
+  const item = event.target.closest(".layer-item");
+  if (!item) {
+    return;
+  }
+  const layerId = toInt(item.dataset.layerId, -1);
+  const layer = getLayerById(layerId);
+  if (!layer) {
+    return;
+  }
+
+  const nextName = window.prompt("Layer name", layer.name);
+  if (nextName == null) {
+    return;
+  }
+  const normalizedName = nextName.trim();
+  if (!normalizedName || normalizedName === layer.name) {
+    return;
+  }
+
+  pushHistory();
+  layer.name = normalizedName;
+  renderLayersUI();
+  render();
+});
+
 applyExportAreaBtn.addEventListener("click", applyExportAreaFromInputs);
 exportXInput.addEventListener("change", applyExportAreaFromInputs);
 exportYInput.addEventListener("change", applyExportAreaFromInputs);
 exportWidthInput.addEventListener("change", applyExportAreaFromInputs);
 exportHeightInput.addEventListener("change", applyExportAreaFromInputs);
+
 resetExportAreaBtn.addEventListener("click", () => {
   setFullExportArea();
   render();
 });
+
 snapToDrawnBtn.addEventListener("click", snapExportAreaToDrawn);
 cropToExportBtn.addEventListener("click", cropCanvasToExportArea);
+
 showExportBoundsToggle.addEventListener("change", () => {
   state.showExportBounds = showExportBoundsToggle.checked;
   render();
@@ -1042,18 +1604,54 @@ importInput.addEventListener("change", () => {
 
   const image = new Image();
   image.onload = () => {
+    const activeLayer = getActiveLayer();
+    if (!activeLayer) {
+      URL.revokeObjectURL(image.src);
+      importInput.value = "";
+      return;
+    }
+
     pushHistory();
-    pixelCtx.clearRect(0, 0, state.width, state.height);
-    pixelCtx.imageSmoothingEnabled = false;
+    activeLayer.ctx.clearRect(0, 0, state.width, state.height);
+    activeLayer.ctx.imageSmoothingEnabled = false;
     // Keep imported art at native size; do not scale to current canvas.
-    pixelCtx.drawImage(image, 0, 0);
-    state.selection = null;
-    resetSelectionInteraction();
+    activeLayer.ctx.drawImage(image, 0, 0);
+    clearSelection();
     render();
+
     URL.revokeObjectURL(image.src);
     importInput.value = "";
   };
   image.src = URL.createObjectURL(file);
+});
+
+saveProjectBtn.addEventListener("click", () => {
+  const project = serializeProject();
+  const blob = new Blob([JSON.stringify(project, null, 2)], { type: "application/json" });
+  downloadBlob(`shmixel-project-${state.width}x${state.height}.json`, blob);
+});
+
+loadProjectBtn.addEventListener("click", () => {
+  projectImportInput.click();
+});
+
+projectImportInput.addEventListener("change", async () => {
+  const file = projectImportInput.files && projectImportInput.files[0];
+  if (!file) {
+    return;
+  }
+
+  try {
+    const text = await file.text();
+    const project = JSON.parse(text);
+    const before = captureProjectSnapshot();
+    await applyProjectData(project);
+    pushHistorySnapshot(before);
+  } catch (error) {
+    window.alert(`Could not load project: ${error.message}`);
+  } finally {
+    projectImportInput.value = "";
+  }
 });
 
 displayCanvas.addEventListener("pointerdown", startStroke);

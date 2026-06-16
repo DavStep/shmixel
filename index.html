@@ -3,7 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#181818" />
     <title>Shmixel</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #181818;
+        color: #d8d8d8;
+      }
+    </style>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
@@ -94,6 +104,17 @@
           </div>
 
           <div class="panel-block">
+            <h2>Layers</h2>
+            <div class="layer-action-grid">
+              <button id="addLayerBtn" type="button">New Layer</button>
+              <button id="deleteLayerBtn" type="button">Delete</button>
+              <button id="mergeDownBtn" type="button">Merge Down</button>
+            </div>
+            <div id="layersList" class="layers-list" role="list" aria-label="Layer list"></div>
+            <p class="hint">Top layers render above lower layers.</p>
+          </div>
+
+          <div class="panel-block">
             <h2>Export Area</h2>
             <div class="input-grid export-grid">
               <label>
@@ -127,14 +148,17 @@
 
           <div class="panel-block">
             <h2>Actions</h2>
-            <div class="action-grid">
+            <div class="action-grid actions-grid">
               <button id="undoBtn" type="button">Undo</button>
               <button id="redoBtn" type="button">Redo</button>
               <button id="clearBtn" type="button">Clear</button>
               <button id="exportBtn" type="button">Export PNG</button>
               <button id="importBtn" type="button">Import PNG</button>
+              <button id="saveProjectBtn" type="button">Save Project</button>
+              <button id="loadProjectBtn" type="button">Load Project</button>
             </div>
             <input id="importInput" type="file" accept="image/png" hidden />
+            <input id="projectImportInput" type="file" accept="application/json,.json" hidden />
           </div>
         </aside>
 
